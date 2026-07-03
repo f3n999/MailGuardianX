@@ -192,12 +192,12 @@ class GraphIngestor:
     async def scan_user_inbox(
         self,
         user: GraphUser,
-        emails_per_user: int = 25,
+        emails_per_user: int = 200,
         since: Optional[datetime] = None,
         stats: Optional[IngestionStats] = None,
         session_id: Optional[str] = None,
     ) -> list[AnalysisResponse]:
-        """Scanne une boîte. Retourne les réponses d'analyse."""
+        """Scanne la Boîte de réception. Retourne les réponses d'analyse."""
         mailbox_id = user.user_principal_name or user.id
         logger.info("Scan boîte : %s (top=%d, since=%s)", mailbox_id, emails_per_user, since)
 
@@ -406,7 +406,7 @@ class GraphIngestor:
 
     async def scan_tenant(
         self,
-        emails_per_user: int = 25,
+        emails_per_user: int = 200,
         max_users: int = 500,
         since: Optional[datetime] = None,
         stats: Optional[IngestionStats] = None,

@@ -197,7 +197,7 @@ class GraphClient:
     async def list_user_messages(
         self,
         user_id: str,
-        top: int = 25,
+        top: int = 200,
         since: Optional[datetime] = None,
         only_with_attachments: bool = True,
     ) -> list[GraphMessage]:
@@ -227,7 +227,10 @@ class GraphClient:
             params["$filter"] = " and ".join(filters)
 
         try:
-            data = await self._get(f"/users/{user_id}/messages", params=params)
+            # Inbox uniquement — évite de traiter les dossiers Envoyés/Brouillons
+            data = await self._get(
+                f"/users/{user_id}/mailFolders/Inbox/messages", params=params,
+            )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (404, 400):
                 logger.warning("Boîte non disponible pour %s (licence Exchange pas encore provisionnée ?)", user_id)
@@ -402,6 +405,28 @@ class GraphClient:
         except Exception as exc:
             logger.error("prepend_warning_banner exception: %s", exc)
             return False
+
+    async def ensure_mgx_categories(self, user_id: str) -> None:
+        """Crée les catégories MGX avec couleur dans le catalogue Outlook de l'utilisateur.
+        Idempotent : ignore les 409 si la catégorie existe déjà."""
+        categories = [
+            {"displayName": "🔴 MGX-BLOQUÉ", "color": "preset0"},   # rouge
+            {"displayName": "🟡 MGX-SUSPECT", "color": "preset3"},   # jaune
+        ]
+        headers = await self._headers()
+        async with httpx.AsyncClient(timeout=10) as client:
+            for cat in categories:
+                r = await client.post(
+                    f"{GRAPH_BASE}/users/{user_id}/outlook/masterCategories",
+                    json=cat,
+                    headers={**headers, "Content-Type": "application/json"},
+                )
+                if r.status_code in (201, 409):
+                    continue
+                logger.warning(
+                    "ensure_mgx_categories: HTTP %d pour %s / %s",
+                    r.status_code, user_id[:8], cat["displayName"],
+                )
 
     async def tag_message(
         self,
