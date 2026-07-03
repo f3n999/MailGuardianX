@@ -36,7 +36,7 @@ class GraphScheduler:
         graph_client: GraphClient,
         tenant_id: str,
         interval_minutes: int = 15,
-        emails_per_user: int = 25,
+        emails_per_user: int = 200,
         max_users: int = 500,
         differential: bool = True,
     ):

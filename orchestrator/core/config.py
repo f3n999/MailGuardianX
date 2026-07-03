@@ -107,7 +107,7 @@ class ScheduleSettings(BaseSettings):
     """Scheduler de scan automatique Graph API."""
     enabled: bool = Field(default=False, alias="SCHEDULE_ENABLED")
     interval_minutes: int = Field(default=15, alias="SCHEDULE_INTERVAL_MINUTES")
-    emails_per_user: int = Field(default=25, alias="SCHEDULE_EMAILS_PER_USER")
+    emails_per_user: int = Field(default=200, alias="SCHEDULE_EMAILS_PER_USER")
     max_users_per_scan: int = Field(default=500, alias="SCHEDULE_MAX_USERS")
     differential: bool = Field(default=True, alias="SCHEDULE_DIFFERENTIAL")
 

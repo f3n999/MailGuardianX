@@ -223,15 +223,15 @@ class CAPEClient:
 
         cape_score = min(cape_score, 1.0)
 
-        # Déterminer le verdict
+        # Déterminer le verdict.
+        # Pas d'ALLOW depuis CAPE : un fichier soumis au sandbox était déjà suspect
+        # (score heuristique ≥ 0.30). Un rapport vide = évasion sandbox, pas innocence.
         if cape_score >= 0.7:
             verdict = Verdict.BLOCK
         elif cape_score >= 0.4:
             verdict = Verdict.QUARANTINE
-        elif cape_score >= 0.2:
-            verdict = Verdict.SUSPECT
         else:
-            verdict = Verdict.ALLOW
+            verdict = Verdict.SUSPECT
 
         # Nommer la menace
         threat_name = None
@@ -273,12 +273,16 @@ class CAPEClient:
         # Wait
         completed = await self.wait_for_completion(task_id, max_wait=max_wait)
         if not completed:
+            # Timeout = comportement indéterminé = suspect par précaution.
+            # Un malware qui dépasse le délai sandbox est plus probablement
+            # du malware évasif qu'un fichier propre.
             return {
-                "verdict": Verdict.TIMEOUT,
+                "verdict": Verdict.SUSPECT,
                 "cape_score": 0.0,
-                "confidence": 0.0,
+                "confidence": 0.5,
                 "cape_task_id": task_id,
-                "message": "Analysis timed out",
+                "threat_name": "SandboxTimeout/Evasion-suspected",
+                "message": "Analysis timed out — treated as suspect",
             }
 
         # Report + interpret
