@@ -100,6 +100,10 @@ On the integration side, there is nothing to install on staff workstations. Mail
 
 ## Comment ça marche, la chaîne d'analyse / How it works, the analysis chain
 
+<p align="center">
+  <img src="architecture.png" alt="Architecture MailGuardianX" width="900">
+</p>
+
 **FR.** Le cœur de MailGuardianX, c'est une chaîne de contrôles que chaque pièce jointe traverse les uns après les autres. L'idée est simple et efficace : on commence par les vérifications les plus rapides et les moins coûteuses, et on ne passe à l'étape suivante, plus lente mais plus poussée, que si le doute persiste. Dès qu'une étape juge un fichier dangereux, elle peut tout arrêter et émettre un verdict de blocage, sans aller plus loin. C'est ce qui permet de rendre un avis en quelques millisecondes dans la grande majorité des cas, tout en gardant une analyse en profondeur pour les fichiers vraiment suspects.
 
 Voici le parcours, du plus rapide au plus lent :
