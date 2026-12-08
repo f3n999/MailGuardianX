@@ -12,6 +12,7 @@ Chaque étape peut court-circuiter le pipeline avec un verdict définitif
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 import uuid
@@ -90,7 +91,7 @@ class OrchestratorService:
 
     async def analyze(self, request: AnalysisRequest) -> AnalysisResponse:
         """Analyse à partir des métadonnées seules (pas de bytes)."""
-        return await self._run_pipeline(request, attachment_bytes={})
+        return await self._run_pipeline(request, attachment_bytes={}, metadata_only=True)
 
     # ════════════════════════════════════════════════════════════
     #  Entrée publique : bytes disponibles (Graph / upload)
@@ -112,6 +113,7 @@ class OrchestratorService:
         self,
         request: AnalysisRequest,
         attachment_bytes: dict[str, bytes],
+        metadata_only: bool = False,
     ) -> AnalysisResponse:
         task_id = str(uuid.uuid4())
         start = time.monotonic()
@@ -126,7 +128,9 @@ class OrchestratorService:
 
         for att in request.attachments:
             content = attachment_bytes.get(att.sha256.lower())
-            result = await self._analyze_single(task_id, request, att, content)
+            result = await self._analyze_single(
+                task_id, request, att, content, metadata_only=metadata_only
+            )
             verdicts.append(result["verdict_obj"])
 
             if _VERDICT_SEVERITY[result["verdict_obj"].verdict] > _VERDICT_SEVERITY[worst]:
@@ -179,6 +183,7 @@ class OrchestratorService:
         request: AnalysisRequest,
         att: AttachmentMetadata,
         content: Optional[bytes],
+        metadata_only: bool = False,
     ) -> dict:
         sha = att.sha256.lower()
         risk = RiskScore()
@@ -191,17 +196,34 @@ class OrchestratorService:
         cached = await self.cache.get_hash_verdict(sha)
         if cached:
             v = Verdict(cached["verdict"])
-            logger.info("[%s] %s… cache HIT → %s", task_id, sha[:12], v.value)
-            return {
-                "verdict_obj": AttachmentVerdict(
-                    sha256=sha,
-                    verdict=v,
-                    confidence=cached.get("confidence", 0.9),
-                    threat_name=cached.get("threat_name"),
-                    analysis_source="cache",
-                ),
-                "requires_upload": False,
-            }
+            # Finding 2 (durcissement) : en chemin metadata-only, un ALLOW
+            # en cache ne vaut que s'il provient d'un scan du contenu
+            # (yara/clamav/cape/misp). Un ALLOW metadata-only (source
+            # "aggregated"/"heuristic"/"unknown", ou ancien format sans
+            # source) n'est pas fiable : on ignore le HIT et on poursuit
+            # le pipeline. Un BLOCK reste honoré dans tous les cas.
+            if (
+                metadata_only
+                and v == Verdict.ALLOW
+                and cached.get("source") not in ("yara", "clamav", "cape", "misp")
+            ):
+                logger.info(
+                    "[%s] %s… cache HIT ALLOW non content-backed "
+                    "(source=%s) ignoré en metadata-only",
+                    task_id, sha[:12], cached.get("source"),
+                )
+            else:
+                logger.info("[%s] %s… cache HIT → %s", task_id, sha[:12], v.value)
+                return {
+                    "verdict_obj": AttachmentVerdict(
+                        sha256=sha,
+                        verdict=v,
+                        confidence=cached.get("confidence", 0.9),
+                        threat_name=cached.get("threat_name"),
+                        analysis_source="cache",
+                    ),
+                    "requires_upload": False,
+                }
 
         # ── 2. Heuristique (< 10ms) ──────────────────────────
         single_request = AnalysisRequest(
@@ -222,6 +244,7 @@ class OrchestratorService:
                 sha, Verdict.BLOCK, risk, signatures, yara_matches, clamav_sig,
                 threat_name="Heuristic/HighRisk", source="heuristic",
                 cape_task_id=cape_task_id,
+                metadata_only=metadata_only,
             )
 
         # ── 3. YARA in-memory (< 100ms, bytes requis) ────────
@@ -241,6 +264,7 @@ class OrchestratorService:
                         sha, Verdict.BLOCK, risk, signatures, yara_matches, clamav_sig,
                         threat_name=yara_result.threat_name, source="yara",
                         cape_task_id=cape_task_id,
+                        metadata_only=metadata_only,
                     )
 
         # ── 4. ClamAV (< 500ms, bytes requis) ────────────────
@@ -256,6 +280,7 @@ class OrchestratorService:
                     sha, Verdict.BLOCK, risk, signatures, yara_matches, clamav_sig,
                     threat_name=f"ClamAV/{clamav_sig}", source="clamav",
                     cape_task_id=cape_task_id,
+                    metadata_only=metadata_only,
                 )
 
         # ── 5. MISP lookup (< 1s) ────────────────────────────
@@ -274,6 +299,7 @@ class OrchestratorService:
                     sha, Verdict.BLOCK, risk, signatures, yara_matches, clamav_sig,
                     threat_name=misp_result.get("threat_name"), source="misp",
                     cape_task_id=cape_task_id,
+                    metadata_only=metadata_only,
                 )
 
         # ── 6. Décision intermédiaire ────────────────────────
@@ -285,6 +311,7 @@ class OrchestratorService:
                 sha, Verdict.BLOCK, risk, signatures, yara_matches, clamav_sig,
                 threat_name="Aggregated/HighRisk", source="aggregated",
                 cape_task_id=cape_task_id,
+                metadata_only=metadata_only,
             )
 
         # Strictement < (pas <=) : un score EXACTEMENT sur la borne ne doit
@@ -296,6 +323,7 @@ class OrchestratorService:
             return await self._finalize(
                 sha, Verdict.ALLOW, risk, signatures, yara_matches, clamav_sig,
                 threat_name=None, source="aggregated", cape_task_id=cape_task_id,
+                metadata_only=metadata_only,
             )
 
         # ── 7. CAPE inline (si bytes), sinon demander upload ─
@@ -350,6 +378,7 @@ class OrchestratorService:
             return await self._finalize(
                 sha, cape_verdict, risk, signatures, yara_matches, clamav_sig,
                 threat_name=threat, source="cape", cape_task_id=cape_task_id,
+                metadata_only=metadata_only,
             )
 
         # Pas de bytes → demander l'upload
@@ -379,6 +408,17 @@ class OrchestratorService:
     ) -> AttachmentVerdict:
         """Analyse CAPE explicite (chemin profond — upload direct d'un fichier)."""
         logger.info("[%s] CAPE explicit for %s…", task_id, sha256[:12])
+
+        # Finding 1 (défense en profondeur) : ne jamais faire confiance
+        # au SHA256 fourni par l'appelant, même si la route l'a déjà
+        # vérifié. Seul le hash recalculé sur le contenu sert ensuite
+        # (cache, CAPE). Un mismatch ici remonte en 500 côté upload,
+        # la garde 400 étant déjà en place dans main.py.
+        sha256 = sha256.lower()
+        computed_sha256 = hashlib.sha256(file_data).hexdigest()
+        if computed_sha256 != sha256:
+            raise ValueError("SHA256 mismatch: supplied hash does not match file contents")
+        sha256 = computed_sha256
 
         # YARA + ClamAV d'abord (rapides), CAPE seulement si besoin
         if self.yara and self.yara.enabled:
@@ -465,6 +505,7 @@ class OrchestratorService:
         threat_name: Optional[str],
         source: str,
         cape_task_id: Optional[int],
+        metadata_only: bool = False,
     ) -> dict:
         """Persiste en cache + retourne le résultat (court-circuit du pipeline)."""
         # TTL adapté selon la fiabilité du verdict
@@ -476,13 +517,21 @@ class OrchestratorService:
             ttl = 3600              # 1h pour les cas mous
 
         confidence = min(max(risk.total, 0.0), 1.0)
-        await self.cache.set_hash_verdict(
-            sha, verdict,
-            threat_name=threat_name,
-            confidence=confidence,
-            source=source,
-            ttl=ttl,
-        )
+        # Finding 2 : un ALLOW metadata-only ne doit jamais empoisonner
+        # le cache. Le verdict reste renvoyé à l'appelant, mais il n'est
+        # pas persisté et ne pourra pas court-circuiter un futur scan
+        # du vrai contenu. Le feedback MISP pour les BLOCK ci-dessous
+        # est préservé.
+        if metadata_only and verdict == Verdict.ALLOW:
+            logger.warning("metadata-only ALLOW for %s… not cached", sha[:12])
+        else:
+            await self.cache.set_hash_verdict(
+                sha, verdict,
+                threat_name=threat_name,
+                confidence=confidence,
+                source=source,
+                ttl=ttl,
+            )
 
         if verdict == Verdict.BLOCK and source != "misp":
             published = await self.misp.create_event(sha, threat_name, source)
