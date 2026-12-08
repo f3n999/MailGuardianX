@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import logging
 from typing import Optional
 
@@ -122,6 +123,18 @@ async def _run_async(
     """
     await task.cache.connect()
     s = get_settings()
+
+    # Finding 1 : le SHA arrive ici via Celery, il peut venir d'un appel
+    # direct. Normaliser et recalculer avant tout lookup cache.
+    # Convention du fichier : retourner un dict d'erreur, ne pas lever.
+    sha256 = sha256.lower()
+    computed_sha256 = hashlib.sha256(content).hexdigest()
+    if computed_sha256 != sha256:
+        return {
+            "sha256": sha256, "verdict": Verdict.ERROR.value,
+            "error": "SHA256 mismatch",
+        }
+    sha256 = computed_sha256
 
     # ── 0) DÉDUP EXACTE (SHA256) — déjà analysé → 0 détonation ─────────────
     cached = await task.cache.get_hash_verdict(sha256)
@@ -251,9 +264,17 @@ async def _finalize(
     threat: Optional[str], sigs: list[str], source: str,
 ) -> dict:
     """Verdict non-bloquant tranché sans CAPE (ALLOW / SUSPECT)."""
+    # TTL adapté selon la fiabilité du verdict (aligné sur
+    # orchestrator.py::_finalize) : BLOCK 7 j, ALLOW 24 h, autres 1 h.
+    if verdict == Verdict.BLOCK:
+        ttl = 86400 * 7
+    elif verdict == Verdict.ALLOW:
+        ttl = 86400
+    else:
+        ttl = 3600
     await task.cache.set_hash_verdict(
         sha256, verdict, threat_name=threat, confidence=conf,
-        source=source, ttl=86400 * 7,
+        source=source, ttl=ttl,
     )
     return {
         "sha256": sha256, "verdict": verdict.value, "confidence": conf,

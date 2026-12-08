@@ -6,6 +6,7 @@ Lifespan : initialise tous les services + démarre le scheduler si Azure configu
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -362,9 +363,19 @@ async def upload_for_deep_analysis(
             detail=f"File too large ({len(contents)} > {max_size})",
         )
 
+    # Finding 1 : ne jamais faire confiance au SHA256 fourni par l'appelant.
+    # Seul le hash recalculé sur le contenu reçu sert ensuite (cache, CAPE).
+    computed_sha256 = hashlib.sha256(contents).hexdigest()
+    if computed_sha256 != sha256.lower():
+        raise HTTPException(
+            status_code=400,
+            detail="SHA256 mismatch: supplied hash does not match file contents",
+        )
+    sha256 = computed_sha256
+
     try:
         verdict = await services.orchestrator.analyze_with_cape(
-            task_id=task_id, sha256=sha256.lower(),
+            task_id=task_id, sha256=sha256,
             file_data=contents, filename=file.filename or "sample.bin",
         )
         return {
@@ -393,10 +404,18 @@ async def upload_for_async_analysis(
     if len(contents) > max_size:
         raise HTTPException(status_code=413, detail="File too large")
 
+    # Finding 1 : même garde que sur /upload (voir ci-dessus).
+    computed_sha256 = hashlib.sha256(contents).hexdigest()
+    if computed_sha256 != sha256.lower():
+        raise HTTPException(
+            status_code=400,
+            detail="SHA256 mismatch: supplied hash does not match file contents",
+        )
+
     from orchestrator.tasks.cape_tasks import analyze_attachment_task
     payload = base64.b64encode(contents).decode("ascii")
     job = analyze_attachment_task.delay(
-        sha256.lower(), file.filename or "sample.bin", payload,
+        computed_sha256, file.filename or "sample.bin", payload,
     )
     return {"celery_task_id": job.id, "status": "queued"}
 
